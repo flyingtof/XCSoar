@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>XCSoar GlideRatioComputer (Rust/WASM)</title>
+<pre id="out">loading…</pre>
+<!-- Classic script with the .wasm inlined: works from file:// -->
+<script src="dist/bundle/glide_ratio_bundle.js"></script>
+<script>
+createGlideRatioModule().then((m) => {
+  const c = new m.GlideRatioComputer();
+  let text = "";
+  for (let i = 0; i < 20; i++) {
+    const r = c.computeFromFix(46 + i * 0.001, 6, 2000 - i * 10, i + 1);
+    text += `t=${i + 1}s  gr=${r.gr.toFixed(2)}  averageGr=${r.averageGr.toFixed(2)}\n`;
+  }
+  document.getElementById("out").textContent = text;
+});
+</script>
