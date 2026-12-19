@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Rust translation of XCSoar's glide ratio computation
-//! (`GlideRatioComputer`, `GlideRatioCalculator`, `CirclingComputer`,
-//! `FlyingComputer`) exposed to JavaScript through wasm-bindgen.
+//! Rust translation of `XCSoar`'s (<https://github.com/XCSoar/XCSoar>) glide
+//! ratio computation (`GlideRatioComputer`, `GlideRatioCalculator`,
+//! `CirclingComputer`, `FlyingComputer`) exposed to JavaScript through
+//! `wasm-bindgen`.
 
 pub mod circling;
 pub mod engine;
@@ -9,28 +10,28 @@ pub mod flying;
 pub mod geo;
 pub mod glide;
 
-use engine::{Engine, Output};
+use engine::{AverageWindow, Engine, Output, Profile};
+use geo::{Fix, GeoPoint};
 use js_sys::{Object, Reflect};
 use wasm_bindgen::prelude::*;
 
-fn set(o: &Object, key: &str, value: JsValue) {
-    let _ = Reflect::set(o, &JsValue::from_str(key), &value);
+fn set(obj: &Object, key: &str, value: &JsValue) {
+    let _ = Reflect::set(obj, &JsValue::from_str(key), value);
 }
 
-fn base(out: &Output) -> Object {
-    let o = Object::new();
-    set(&o, "gr", out.gr.into());
-    set(&o, "averageGr", out.average_gr.into());
-    o
+fn output_to_js(out: Output) -> Object {
+    let obj = Object::new();
+    set(&obj, "gr", &out.gr.into());
+    set(&obj, "averageGr", &out.average_gr.into());
+    set(&obj, "circling", &out.circling.into());
+    set(&obj, "turning", &out.turning.into());
+    set(&obj, "turnRate", &out.turn_rate.into());
+    set(&obj, "flying", &out.flying.into());
+    set(&obj, "onGround", &out.on_ground.into());
+    obj
 }
 
-fn with_circling(o: &Object, out: &Output) {
-    set(o, "circling", out.circling.into());
-    set(o, "turning", out.turning.into());
-    set(o, "turnRate", out.turn_rate.into());
-}
-
-/// Glide ratio computer (XCSoar `GlideRatioComputer`).
+/// Glide ratio computer (`XCSoar` `GlideRatioComputer`).
 ///
 /// `computeFromFix` returns an object with `gr` (instantaneous glide
 /// ratio, low-pass filtered; 999 when invalid) and `averageGr` (glide ratio
@@ -46,8 +47,9 @@ pub struct GlideRatioComputer {
 impl GlideRatioComputer {
     /// Creates a computer with the "glider" profile and a 60 s average.
     #[wasm_bindgen(constructor)]
-    pub fn new() -> GlideRatioComputer {
-        GlideRatioComputer {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
             engine: Engine::new(),
         }
     }
@@ -63,7 +65,8 @@ impl GlideRatioComputer {
     /// * `seconds` - 15, 30, 60, 90, 120 or 180; any other value selects 60.
     #[wasm_bindgen(js_name = setAverageTime)]
     pub fn set_average_time(&mut self, seconds: u32) {
-        self.engine.set_average_time(seconds);
+        self.engine
+            .set_average_window(AverageWindow::try_from(seconds).unwrap_or_default());
     }
 
     /// Ground speed above which the aircraft is considered flying.
@@ -80,7 +83,8 @@ impl GlideRatioComputer {
     ///   (5 m/s, 60 s, 2 m) or "paraglider" (3 m/s, 30 s, 1 m).
     #[wasm_bindgen(js_name = setProfile)]
     pub fn set_profile(&mut self, profile: &str) {
-        self.engine.set_profile(profile);
+        self.engine
+            .set_profile(profile.parse::<Profile>().unwrap_or_default());
     }
 
     /// Simplest entry point: only a GPS fix is needed. Ground speed and
@@ -93,13 +97,19 @@ impl GlideRatioComputer {
     ///
     /// Returns `{gr, averageGr, circling, turning, turnRate, flying, onGround}`.
     #[wasm_bindgen(js_name = computeFromFix)]
-    pub fn compute_from_fix(&mut self, lat: f64, lon: f64, altitude: f64, timestamp: f64) -> Object {
-        let out = self.engine.compute_from_fix(lat, lon, altitude, timestamp);
-        let o = base(&out);
-        with_circling(&o, &out);
-        set(&o, "flying", out.flying.into());
-        set(&o, "onGround", out.on_ground.into());
-        o
+    pub fn compute_from_fix(
+        &mut self,
+        lat: f64,
+        lon: f64,
+        altitude: f64,
+        timestamp: f64,
+    ) -> Object {
+        let fix = Fix {
+            location: GeoPoint::new(lat, lon),
+            altitude,
+            timestamp,
+        };
+        output_to_js(self.engine.compute_from_fix(fix))
     }
 }
 

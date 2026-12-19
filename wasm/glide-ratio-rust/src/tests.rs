@@ -1,33 +1,66 @@
-// Same scenarios as wasm/glide-ratio/test.mjs of the C++ build.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Same scenarios as wasm/glide-ratio/test.mjs (https://github.com/flyingtof/XCSoar,
+// branch flyingtof-glide-ratio-wasm), plus edge cases.
 
-use crate::engine::Engine;
+use std::f64::consts::PI;
+
+use crate::engine::{AverageWindow, Engine, Output, Profile};
+use crate::flying::FlyingComputer;
+use crate::geo::{as_delta, distance_s, Fix, GeoPoint, REARTH};
+use crate::glide::INVALID_GR;
+
+const METERS_PER_DEG_LAT: f64 = 111_320.0;
+
+fn fix(lat: f64, lon: f64, altitude: f64, timestamp: f64) -> Fix {
+    Fix {
+        location: GeoPoint::new(lat, lon),
+        altitude,
+        timestamp,
+    }
+}
+
+fn advance(pos: &mut GeoPoint, track_deg: f64, speed_mps: f64) {
+    let rad = track_deg.to_radians();
+    pos.lat += speed_mps * rad.cos() / METERS_PER_DEG_LAT;
+    pos.lon += speed_mps * rad.sin() / (METERS_PER_DEG_LAT * pos.lat.to_radians().cos());
+}
 
 #[test]
 fn straight_glide() {
     let mut e = Engine::new();
-    let mut r = Default::default();
+    let mut result = Output::default();
     for i in 0..20 {
-        r = e.compute(46.0 + i as f64 * 0.001, 6.0, 2000.0 - i as f64 * 10.0, true, false, (i + 1) as f64);
+        let step = f64::from(i);
+        result = e.compute(
+            fix(46.0 + step * 0.001, 6.0, 2000.0 - step * 10.0, step + 1.0),
+            true,
+            false,
+        );
     }
-    assert!(r.gr > 10.9 && r.gr < 11.3, "gr={}", r.gr);
-    assert!(r.average_gr > 11.5 && r.average_gr < 11.9, "avg={}", r.average_gr);
+    assert!(result.gr > 10.9 && result.gr < 11.3, "gr={}", result.gr);
+    assert!(
+        result.average_gr > 11.5 && result.average_gr < 11.9,
+        "avg={}",
+        result.average_gr
+    );
 }
 
 #[test]
 fn circling_detection() {
     let mut e = Engine::new();
-    let (mut lat, mut lon, mut trk, mut alt) = (46.0f64, 6.0f64, 0.0f64, 2000.0f64);
-    let mut modes = vec![];
+    let mut pos = GeoPoint::new(46.0, 6.0);
+    let (mut trk, mut alt) = (0.0_f64, 2000.0_f64);
+    let mut modes = Vec::with_capacity(90);
     for t in 1..=90 {
         if t > 30 && t <= 70 {
             trk = (trk + 6.0) % 360.0;
         }
-        let rad = trk.to_radians();
-        let v = 25.0;
-        lat += v * rad.cos() / 111320.0;
-        lon += v * rad.sin() / (111320.0 * lat.to_radians().cos());
+        advance(&mut pos, trk, 25.0);
         alt -= 0.8;
-        modes.push(e.compute_auto(lat, lon, alt, trk, true, t as f64).circling);
+        modes.push(
+            e.compute_auto(fix(pos.lat, pos.lon, alt, f64::from(t)), trk, true)
+                .circling,
+        );
     }
     assert!(!modes[19] && modes[59] && !modes[89]);
 }
@@ -35,65 +68,196 @@ fn circling_detection() {
 #[test]
 fn flying_detection() {
     let mut e = Engine::new();
-    let (mut lat, mut lon, mut trk, mut alt) = (46.0f64, 6.0f64, 0.0f64, 500.0f64);
-    let mut st = vec![Default::default(); 301];
-    for t in 1..=300usize {
-        let phase = t > 20 && t <= 150;
-        let v = if phase { 25.0 } else { 0.0 };
+    let mut pos = GeoPoint::new(46.0, 6.0);
+    let (mut trk, mut alt) = (0.0_f64, 500.0_f64);
+    let mut states = Vec::with_capacity(300);
+    for t in 1..=300 {
+        let flying_phase = t > 20 && t <= 150;
+        let speed = if flying_phase { 25.0 } else { 0.0 };
         if t > 60 && t <= 100 {
             trk = (trk + 6.0) % 360.0;
         }
-        let rad = trk.to_radians();
-        lat += v * rad.cos() / 111320.0;
-        lon += v * rad.sin() / (111320.0 * lat.to_radians().cos());
-        if phase {
+        advance(&mut pos, trk, speed);
+        if flying_phase {
             alt -= 0.5;
         }
-        st[t] = e.compute_full(lat, lon, alt, trk, v, t as f64);
+        states.push(e.compute_full(fix(pos.lat, pos.lon, alt, f64::from(t)), trk, speed));
     }
-    assert!(!st[10].flying && st[40].flying && st[80].circling && st[140].flying);
-    assert!(!st[300].flying && st[300].on_ground);
+    assert!(!states[9].flying && states[39].flying && states[79].circling && states[139].flying);
+    assert!(!states[299].flying && states[299].on_ground);
 }
 
 #[test]
 fn profiles() {
-    for (profile, expect) in [("glider", false), ("paraglider", true)] {
+    for (profile, expect) in [(Profile::Glider, false), (Profile::Paraglider, true)] {
         let mut e = Engine::new();
         e.set_profile(profile);
         let mut lat = 46.0;
-        let mut r = Default::default();
+        let mut result = Output::default();
         for t in 1..=40 {
-            lat += 5.0 / 111320.0;
-            r = e.compute_full(lat, 6.0, 1500.0 - t as f64 * 0.5, 0.0, 5.0, t as f64);
+            lat += 5.0 / METERS_PER_DEG_LAT;
+            let tf = f64::from(t);
+            result = e.compute_full(fix(lat, 6.0, 1500.0 - tf * 0.5, tf), 0.0, 5.0);
         }
-        assert_eq!(r.flying, expect, "{profile}");
+        assert_eq!(result.flying, expect, "{profile:?}");
     }
 }
 
 #[test]
 fn from_fix_matches_full() {
-    // fixes only: derived speed/track must detect flight and circling
+    // Fixes only: derived speed/track must detect flight and circling.
     let mut e = Engine::new();
-    let (mut lat, mut lon, mut trk, mut alt) = (46.0f64, 6.0f64, 0.0f64, 2000.0f64);
-    let mut last = Default::default();
-    let mut circ = vec![];
+    let mut pos = GeoPoint::new(46.0, 6.0);
+    let (mut trk, mut alt) = (0.0_f64, 2000.0_f64);
+    let mut result = Output::default();
+    let mut circ = Vec::with_capacity(90);
     for t in 1..=90 {
         if t > 30 && t <= 70 {
             trk = (trk + 6.0) % 360.0;
         }
-        let rad = trk.to_radians();
-        lat += 25.0 * rad.cos() / 111320.0;
-        lon += 25.0 * rad.sin() / (111320.0 * lat.to_radians().cos());
+        advance(&mut pos, trk, 25.0);
         alt -= 0.8;
-        last = e.compute_from_fix(lat, lon, alt, t as f64);
-        circ.push(last.circling);
+        result = e.compute_from_fix(fix(pos.lat, pos.lon, alt, f64::from(t)));
+        circ.push(result.circling);
     }
-    assert!(last.flying && !circ[19] && circ[59]);
+    assert!(result.flying && !circ[19] && circ[59]);
 }
 
 #[test]
 fn distance_matches_formula() {
-    // 0.001 deg latitude = 6371000 * 0.001 * pi/180 m
-    let d = crate::geo::distance_s(46.0, 6.0, 46.001, 6.0);
+    // 0.001 deg latitude = 6_371_000 * 0.001 * pi/180 m
+    let d = distance_s(46.0, 6.0, 46.001, 6.0);
     assert!((d - 111.1949).abs() < 1e-3, "{d}");
+}
+
+#[test]
+fn antipodal_distance_is_not_nan() {
+    let d = distance_s(0.0, 0.0, 0.0, 180.0);
+    assert!(d.is_finite());
+    assert!((d - PI * REARTH).abs() < 1e-3, "{d}");
+}
+
+#[test]
+fn as_delta_normalizes_to_half_open_pi() {
+    assert!((as_delta(PI) - PI).abs() < 1e-12);
+    assert!((as_delta(-PI) - PI).abs() < 1e-12);
+    assert!((as_delta(3.0 * PI) - PI).abs() < 1e-12);
+    assert!((as_delta(-2.5 * PI) - (-0.5 * PI)).abs() < 1e-12);
+    assert!((as_delta(0.0)).abs() < 1e-12);
+    assert!((as_delta(f64::NAN)).abs() < 1e-12);
+    assert!((as_delta(f64::INFINITY)).abs() < 1e-12);
+}
+
+#[test]
+fn flying_computer_default_matches_new() {
+    let mut from_default = FlyingComputer::default();
+    let mut from_new = FlyingComputer::new();
+    for t in 1..=20 {
+        let tf = f64::from(t);
+        assert_eq!(
+            from_default.compute(10.0, tf, -300.0, 0.0),
+            from_new.compute(10.0, tf, -300.0, 0.0)
+        );
+    }
+}
+
+#[test]
+fn negative_ground_altitude_tracks_flight_and_landing() {
+    let mut fc = FlyingComputer::new();
+    let mut state = fc.state();
+    // Stationary below sea level (e.g. Dead Sea at -400 m).
+    for t in 1..=15 {
+        state = fc.compute(10.0, f64::from(t), -400.0, 0.0);
+    }
+    assert!(!state.flying && state.on_ground);
+    // Climb above airfield: takeoff threshold drops when > 250 m AGL (-150 m).
+    for t in 16..=30 {
+        state = fc.compute(10.0, f64::from(t), 200.0, 8.0);
+    }
+    assert!(state.flying, "expected threshold reduction below sea level");
+}
+
+#[test]
+fn unix_epoch_timestamps_do_not_saturate() {
+    let mut e = Engine::new();
+    let base = 1_700_000_000.0;
+    let mut result = Output::default();
+    for i in 0..20 {
+        let step = f64::from(i);
+        result = e.compute(
+            fix(
+                46.0 + step * 0.001,
+                6.0,
+                2000.0 - step * 10.0,
+                base + step + 1.0,
+            ),
+            true,
+            false,
+        );
+    }
+    assert!(result.gr > 10.9 && result.gr < 11.3, "gr={}", result.gr);
+    assert!(
+        result.average_gr > 11.5 && result.average_gr < 11.9,
+        "avg={}",
+        result.average_gr
+    );
+}
+
+#[test]
+fn constant_altitude_reports_invalid_gr() {
+    let mut e = Engine::new();
+    let mut result = Output::default();
+    for i in 0..10 {
+        let step = f64::from(i);
+        result = e.compute(
+            fix(46.0 + step * 0.001, 6.0, 1000.0, step + 1.0),
+            true,
+            false,
+        );
+    }
+    assert!((result.gr - INVALID_GR).abs() < 1e-12);
+    assert!((result.average_gr - INVALID_GR).abs() < 1e-12);
+}
+
+#[test]
+fn reset_clears_state_and_keeps_profile() {
+    let mut e = Engine::new();
+    e.set_profile(Profile::Paraglider);
+    e.set_average_window(AverageWindow::S15);
+    let mut lat = 46.0;
+    for t in 1..=20 {
+        lat += 5.0 / METERS_PER_DEG_LAT;
+        let tf = f64::from(t);
+        let _ = e.compute_from_fix(fix(lat, 6.0, 1500.0 - tf * 0.5, tf));
+    }
+    e.reset();
+    let first = e.compute_from_fix(fix(46.0, 6.0, 1500.0, 1.0));
+    assert!((first.gr - INVALID_GR).abs() < 1e-12);
+    assert!((first.average_gr).abs() < 1e-12);
+    assert!(!first.flying && !first.circling && !first.on_ground);
+
+    // Paraglider takeoff speed (3 m/s) must still be active after reset.
+    let mut result = first;
+    for t in 2..=20 {
+        lat += 5.0 / METERS_PER_DEG_LAT;
+        let tf = f64::from(t);
+        result = e.compute_from_fix(fix(lat, 6.0, 1500.0 - tf * 0.5, tf));
+    }
+    assert!(result.flying);
+}
+
+#[test]
+fn profile_and_average_window_parsing() {
+    assert_eq!("glider".parse::<Profile>(), Ok(Profile::Glider));
+    assert_eq!("hangglider".parse::<Profile>(), Ok(Profile::HangGlider));
+    assert_eq!("paraglider".parse::<Profile>(), Ok(Profile::Paraglider));
+    assert_eq!("unknown".parse::<Profile>(), Err(()));
+
+    assert_eq!(AverageWindow::try_from(15), Ok(AverageWindow::S15));
+    assert_eq!(AverageWindow::try_from(30), Ok(AverageWindow::S30));
+    assert_eq!(AverageWindow::try_from(60), Ok(AverageWindow::S60));
+    assert_eq!(AverageWindow::try_from(90), Ok(AverageWindow::S90));
+    assert_eq!(AverageWindow::try_from(120), Ok(AverageWindow::S120));
+    assert_eq!(AverageWindow::try_from(180), Ok(AverageWindow::S180));
+    assert_eq!(AverageWindow::try_from(42), Err(()));
 }

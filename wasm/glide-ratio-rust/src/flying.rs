@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Rust translation of Computer/FlyingComputer.cpp (without airspeed,
-// AGL, engine noise and release detection, which the WASM wrapper never
-// provides) and Computer/StateClock.hpp.
+//! Rust translation of `XCSoar` (<https://github.com/XCSoar/XCSoar>):
+//! `src/Computer/FlyingComputer.cpp` (without airspeed, AGL, engine noise
+//! and release detection, which the WASM wrapper never provides) and
+//! `src/Computer/StateClock.hpp`.
 
-use crate::circling::DeltaTime;
+use crate::circling::{DeltaTime, TimeStep};
 
-/// StateClock<MAX_VALUE, MAX_DELTA>
-#[derive(Clone, Copy, Default)]
+/// Bounded accumulator corresponding to C++ `StateClock<MAX_VALUE, MAX_DELTA>`.
+#[derive(Clone, Copy, Debug, Default)]
 struct StateClock<const MAX_VALUE: u32, const MAX_DELTA: u32> {
     value: f64,
 }
@@ -15,89 +16,92 @@ impl<const MAX_VALUE: u32, const MAX_DELTA: u32> StateClock<MAX_VALUE, MAX_DELTA
     fn clear(&mut self) {
         self.value = 0.0;
     }
-    fn is_defined(&self) -> bool {
+
+    fn is_defined(self) -> bool {
         self.value > 0.0
     }
+
     fn limit(delta: f64) -> f64 {
-        delta.min(MAX_DELTA as f64)
+        delta.min(f64::from(MAX_DELTA))
     }
+
     fn add(&mut self, delta: f64) {
-        self.value += Self::limit(delta);
-        if self.value > MAX_VALUE as f64 {
-            self.value = MAX_VALUE as f64;
-        }
+        self.value = (self.value + Self::limit(delta)).clamp(0.0, f64::from(MAX_VALUE));
     }
+
     fn subtract(&mut self, delta: f64) {
-        self.value -= Self::limit(delta);
-        if self.value < 0.0 {
-            self.value = 0.0;
-        }
+        self.value = (self.value - Self::limit(delta)).clamp(0.0, f64::from(MAX_VALUE));
     }
-    fn at_least(&self, other: f64) -> bool {
+
+    fn at_least(self, other: f64) -> bool {
         self.value >= other
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FlyingState {
     pub flying: bool,
     pub on_ground: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FlyingComputer {
     delta_time: DeltaTime,
     stationary_clock: StateClock<60, 5>,
     moving_clock: StateClock<30, 5>,
     climbing_clock: StateClock<20, 5>,
     climbing_altitude: f64,
-    last_ground_altitude: f64,
+    last_ground_altitude: Option<f64>,
+    state: FlyingState,
 }
 
 impl FlyingComputer {
+    #[must_use]
     pub fn new() -> Self {
-        let mut c = Self::default();
-        c.reset();
-        c
+        Self::default()
     }
 
     pub fn reset(&mut self) {
-        self.delta_time.reset();
-        self.stationary_clock.clear();
-        self.moving_clock.clear();
-        self.climbing_clock.clear();
-        self.climbing_altitude = 0.0;
-        self.last_ground_altitude = -1.0;
+        *self = Self::default();
     }
 
-    fn check(&mut self, state: &mut FlyingState) {
-        if !state.flying {
-            // moving for 10 s: certainly flying
+    #[must_use]
+    pub const fn state(&self) -> FlyingState {
+        self.state
+    }
+
+    pub fn set_flying(&mut self, flying: bool) {
+        self.state.flying = flying;
+    }
+
+    fn check(&mut self) {
+        if !self.state.flying {
+            // Moving for 10 s: certainly flying.
             if self.moving_clock.at_least(10.0) {
-                state.flying = true;
+                self.state.flying = true;
             }
         } else if !self.moving_clock.is_defined() {
-            // not moving anymore: probably not flying
-            state.flying = false;
+            // Not moving anymore: probably not flying.
+            self.state.flying = false;
         }
 
-        // wait for 10 s without movement to be sure we are on the ground
-        state.on_ground = !state.flying && self.stationary_clock.at_least(10.0);
+        // Wait for 10 s without movement to be sure we are on the ground.
+        self.state.on_ground = !self.state.flying && self.stationary_clock.at_least(10.0);
     }
 
-    fn moving(&mut self, state: &mut FlyingState, dt: f64) {
+    fn moving(&mut self, dt: f64) {
         self.moving_clock.add(dt);
-        // moving: certainly not on the ground
+        // Moving: certainly not on the ground.
         self.stationary_clock.clear();
-        self.check(state);
+        self.check();
     }
 
-    fn stationary(&mut self, state: &mut FlyingState, dt: f64) {
+    fn stationary(&mut self, dt: f64) {
         if self.moving_clock.is_defined() {
             self.moving_clock.subtract(dt);
         }
         self.stationary_clock.add(dt);
-        self.check(state);
+        self.check();
     }
 
     fn check_climbing(&mut self, dt: f64, altitude: f64) -> bool {
@@ -110,47 +114,51 @@ impl FlyingComputer {
         self.climbing_clock.at_least(dt + 1.0)
     }
 
-    /// Without an airspeed probe the speed is the ground speed.
+    /// Updates flight state from time, altitude and ground speed (without an
+    /// airspeed probe, speed is the ground speed) and returns the new state.
     pub fn compute(
         &mut self,
         mut takeoff_speed: f64,
         time: f64,
         altitude: f64,
         ground_speed: f64,
-        state: &mut FlyingState,
-    ) {
-        let dt = self.delta_time.update(time, 0.5, 20.0);
-        if dt < 0.0 {
-            self.reset();
-            *state = FlyingState::default();
-        }
-        if dt <= 0.0 {
-            return;
-        }
+    ) -> FlyingState {
+        let dt = match self.delta_time.update(time, 0.5, 20.0) {
+            TimeStep::Delta(dt) => dt,
+            TimeStep::Warp => {
+                self.reset();
+                return self.state;
+            }
+            TimeStep::TooSmall => return self.state,
+        };
 
-        if self.last_ground_altitude >= 0.0 && altitude > self.last_ground_altitude + 250.0 {
-            // lower the "not moving" threshold high above the airfield
-            let dh = altitude - self.last_ground_altitude;
-            if dh > 1000.0 {
-                takeoff_speed /= 4.0;
-            } else if dh > 500.0 {
-                takeoff_speed /= 2.0;
-            } else {
-                takeoff_speed = takeoff_speed * 2.0 / 3.0;
+        if let Some(ground_alt) = self.last_ground_altitude {
+            if altitude > ground_alt + 250.0 {
+                // Lower the "not moving" threshold high above the airfield.
+                let dh = altitude - ground_alt;
+                if dh > 1000.0 {
+                    takeoff_speed /= 4.0;
+                } else if dh > 500.0 {
+                    takeoff_speed /= 2.0;
+                } else {
+                    takeoff_speed = takeoff_speed * 2.0 / 3.0;
+                }
             }
         }
 
         if ground_speed >= takeoff_speed {
-            self.moving(state, dt);
-        } else if !state.flying
-            // CheckLandingSpeed(): below half the take-off speed
-            || (!(ground_speed >= takeoff_speed / 2.0) && !self.check_climbing(dt, altitude))
+            self.moving(dt);
+        } else if !self.state.flying
+            // CheckLandingSpeed(): below half the take-off speed.
+            || (ground_speed < takeoff_speed / 2.0 && !self.check_climbing(dt, altitude))
         {
-            self.stationary(state, dt);
+            self.stationary(dt);
         }
 
-        if state.on_ground {
-            self.last_ground_altitude = altitude;
+        if self.state.on_ground {
+            self.last_ground_altitude = Some(altitude);
         }
+
+        self.state
     }
 }

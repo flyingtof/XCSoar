@@ -1,106 +1,186 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Rust translation of Computer/GlideRatioCalculator.cpp and
-// Computer/GlideRatioComputer.cpp.
+//! Rust translation of `XCSoar` (<https://github.com/XCSoar/XCSoar>):
+//! `src/Computer/GlideRatioCalculator.cpp` and
+//! `src/Computer/GlideRatioComputer.cpp`.
 
-use crate::geo::distance_s;
+use crate::geo::{Fix, GeoPoint};
 
 pub const INVALID_GR: f64 = 999.0;
-/// over this, show INVALID_GR
-const MAXEFFICIENCYSHOW: f64 = 200.0;
+/// Above this efficiency, report [`INVALID_GR`].
+const MAX_EFFICIENCY_SHOW: f64 = 200.0;
+const MAX_WINDOW_SECONDS: usize = 180;
+const MIN_STEP_DISTANCE_MAX: u32 = 150;
 
-/// Math/LowPassFilter.hpp
+/// Supported averaging windows for [`GlideRatioCalculator`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u16)]
+pub enum AverageWindow {
+    S15 = 15,
+    S30 = 30,
+    #[default]
+    S60 = 60,
+    S90 = 90,
+    S120 = 120,
+    S180 = 180,
+}
+
+impl AverageWindow {
+    #[must_use]
+    pub const fn as_seconds(self) -> usize {
+        self as usize
+    }
+}
+
+impl TryFrom<u32> for AverageWindow {
+    type Error = ();
+
+    fn try_from(seconds: u32) -> Result<Self, Self::Error> {
+        match seconds {
+            15 => Ok(Self::S15),
+            30 => Ok(Self::S30),
+            60 => Ok(Self::S60),
+            90 => Ok(Self::S90),
+            120 => Ok(Self::S120),
+            180 => Ok(Self::S180),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Typed result of [`GlideRatioCalculator::calculate`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum AverageGlideRatio {
+    /// Not enough samples yet (mapped to `0.0` in the JS API).
+    #[default]
+    Unavailable,
+    /// Zero altitude loss or efficiency above `MAX_EFFICIENCY_SHOW`
+    /// (mapped to [`INVALID_GR`] in the JS API).
+    Infinite,
+    /// Computed average glide ratio.
+    Value(f64),
+}
+
+impl AverageGlideRatio {
+    #[must_use]
+    pub const fn as_f64(self) -> f64 {
+        match self {
+            Self::Unavailable => 0.0,
+            Self::Infinite => INVALID_GR,
+            Self::Value(v) => v,
+        }
+    }
+}
+
+/// Current glide ratio outputs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlideRatioOutput {
+    pub gr: f64,
+    pub average_gr: AverageGlideRatio,
+}
+
+/// `src/Math/LowPassFilter.hpp`
+#[must_use]
 pub fn low_pass_filter(y_last: f64, x_in: f64, fact: f64) -> f64 {
     (1.0 - fact) * y_last + fact * x_in
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Record {
     distance: u32,
     altitude: i32,
 }
 
-/// GlideRatioCalculator: rotary buffer of (distance, altitude) steps.
-#[derive(Clone)]
+/// `GlideRatioCalculator`: ring buffer of `(distance, altitude)` steps.
+#[derive(Clone, Debug)]
 pub struct GlideRatioCalculator {
-    records: [Record; 180],
-    totaldistance: u32,
-    /// `unsigned short` in C++, initialised to -1 (65535)
-    start: u16,
-    size: u16,
-    valid: bool,
-    pub min_distance: u32,
+    records: [Record; MAX_WINDOW_SECONDS],
+    total_distance: u32,
+    head: Option<usize>,
+    size: usize,
+    full: bool,
+    min_distance: u32,
 }
 
 impl GlideRatioCalculator {
+    #[must_use]
     pub fn new() -> Self {
         Self {
-            records: [Record::default(); 180],
-            totaldistance: 0,
-            start: u16::MAX,
-            size: 60,
-            valid: false,
+            records: [Record::default(); MAX_WINDOW_SECONDS],
+            total_distance: 0,
+            head: None,
+            size: AverageWindow::S60.as_seconds(),
+            full: false,
             min_distance: 3,
         }
     }
 
-    /// `average_seconds` is one of 15, 30, 60, 90, 120, 180
-    pub fn initialize(&mut self, average_seconds: u16) {
-        self.totaldistance = 0;
-        self.start = u16::MAX;
-        self.size = average_seconds;
-        self.valid = false;
+    pub fn set_min_distance(&mut self, min_distance: u32) {
+        self.min_distance = min_distance;
+    }
+
+    pub fn initialize(&mut self, window: AverageWindow) {
+        self.total_distance = 0;
+        self.head = None;
+        self.size = window.as_seconds();
+        self.full = false;
     }
 
     pub fn add(&mut self, distance: u32, altitude: i32) {
-        if distance < self.min_distance || distance > 150 {
-            // just ignore, no need to reset rotary
+        if distance < self.min_distance || distance > MIN_STEP_DISTANCE_MAX {
+            // Just ignore, no need to reset the ring buffer.
             return;
         }
 
-        self.start = self.start.wrapping_add(1);
-        if self.start >= self.size {
-            self.start = 0;
-            self.valid = true; // flag for a full usable buffer
-        }
+        let next = match self.head {
+            None => 0,
+            Some(h) if h + 1 >= self.size => {
+                self.full = true;
+                0
+            }
+            Some(h) => h + 1,
+        };
 
-        let s = self.start as usize;
-        // need to fill up buffer before starting to empty it
-        if self.valid {
-            self.totaldistance = self.totaldistance.wrapping_sub(self.records[s].distance);
+        // Need to fill up buffer before starting to empty it.
+        if self.full {
+            self.total_distance = self
+                .total_distance
+                .wrapping_sub(self.records[next].distance);
         }
-        self.totaldistance = self.totaldistance.wrapping_add(distance);
-        self.records[s] = Record { distance, altitude };
+        self.total_distance = self.total_distance.wrapping_add(distance);
+        self.records[next] = Record { distance, altitude };
+        self.head = Some(next);
     }
 
-    /// returns 0 if invalid, 999 if too high
-    pub fn calculate(&self) -> f64 {
-        if self.start >= self.size {
-            return 0.0;
-        }
+    #[must_use]
+    pub fn calculate(&self) -> AverageGlideRatio {
+        let Some(head) = self.head else {
+            return AverageGlideRatio::Unavailable;
+        };
 
-        let bcold = if !self.valid {
-            if self.start == 0 {
-                return 0.0; // unavailable
+        let oldest = if !self.full {
+            if head == 0 {
+                return AverageGlideRatio::Unavailable;
             }
             0
-        } else if self.start < self.size - 1 {
-            self.start + 1
+        } else if head + 1 < self.size {
+            head + 1
         } else {
             0
         };
 
-        let altdiff = self.records[bcold as usize]
+        let alt_diff = self.records[oldest]
             .altitude
-            .wrapping_sub(self.records[self.start as usize].altitude);
-        if altdiff == 0 {
-            return INVALID_GR; // infinitum
+            .wrapping_sub(self.records[head].altitude);
+        if alt_diff == 0 {
+            return AverageGlideRatio::Infinite;
         }
 
-        let mut eff = self.totaldistance as f64 / altdiff as f64;
-        if eff > MAXEFFICIENCYSHOW {
-            eff = INVALID_GR;
+        let eff = f64::from(self.total_distance) / f64::from(alt_diff);
+        if eff > MAX_EFFICIENCY_SHOW {
+            AverageGlideRatio::Infinite
+        } else {
+            AverageGlideRatio::Value(eff)
         }
-        eff
     }
 }
 
@@ -110,134 +190,134 @@ impl Default for GlideRatioCalculator {
     }
 }
 
-/// limit to reasonable values
+/// Limit glide ratio to reasonable values.
 fn limit_gr(gr: f64) -> f64 {
     if gr.abs() > INVALID_GR {
-        return INVALID_GR;
+        INVALID_GR
+    } else if (0.0..1.0).contains(&gr) {
+        1.0
+    } else if (-1.0..0.0).contains(&gr) {
+        -1.0
+    } else {
+        gr
     }
-    if (0.0..1.0).contains(&gr) {
-        return 1.0;
-    }
-    if gr < 0.0 && gr > -1.0 {
-        return -1.0;
-    }
-    gr
 }
 
-/// `UpdateGR()`: glide ratio smoothed with a low pass filter.
+/// `UpdateGR()`: glide ratio smoothed with a low-pass filter.
+#[must_use]
 pub fn update_gr(gr: f64, leg_distance: f64, height_above_leg: f64, filter_factor: f64) -> f64 {
     if leg_distance <= 0.0 {
         return gr;
     }
 
-    let mut glideangle = height_above_leg / leg_distance;
+    let mut glide_angle = height_above_leg / leg_distance;
     if gr != INVALID_GR {
-        glideangle = low_pass_filter(1.0 / gr, glideangle, filter_factor);
+        glide_angle = low_pass_filter(1.0 / gr, glide_angle, filter_factor);
     }
 
-    if glideangle.abs() > 1.0 / INVALID_GR {
-        limit_gr(1.0 / glideangle)
+    if glide_angle.abs() > 1.0 / INVALID_GR {
+        limit_gr(1.0 / glide_angle)
     } else {
         INVALID_GR
     }
 }
 
-/// GlideRatioComputer
-#[derive(Clone)]
+/// `Validity` quantises time stamps to 1/64 s.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn validity_stamp(t: f64) -> u64 {
+    (t * 64.0) as u64
+}
+
+/// `GlideRatioComputer`
+#[derive(Clone, Debug, Default)]
 pub struct GlideRatioComputer {
     calculator: GlideRatioCalculator,
     initialised: bool,
-    /// (lat, lon) of the previous fix, `None` = location not available
-    last_location: Option<(f64, f64)>,
-    /// quantised (1/64 s) time stamp of the previous fix, see `Validity`
-    last_stamp: u32,
+    last_location: Option<GeoPoint>,
+    /// Quantised (1/64 s) time stamp of the previous fix, see `Validity`.
+    last_stamp: u64,
     last_altitude: f64,
-}
-
-/// Validity quantises time stamps to 1/64 s
-pub fn validity_stamp(t: f64) -> u32 {
-    (t * 64.0) as u32
+    gr: f64,
+    average_gr: AverageGlideRatio,
 }
 
 impl GlideRatioComputer {
+    #[must_use]
     pub fn new() -> Self {
-        Self {
-            calculator: GlideRatioCalculator::new(),
-            initialised: false,
-            last_location: None,
-            last_stamp: 0,
-            last_altitude: 0.0,
-        }
+        Self::default()
     }
 
     pub fn reset(&mut self) {
         self.initialised = false;
         self.last_location = None;
         self.last_stamp = 0;
+        self.last_altitude = 0.0;
+        self.gr = 0.0;
+        self.average_gr = AverageGlideRatio::Unavailable;
     }
 
-    pub fn set_min_distance(&mut self, d: u32) {
-        self.calculator.min_distance = d;
+    pub fn set_min_distance(&mut self, min_distance: u32) {
+        self.calculator.set_min_distance(min_distance);
     }
 
-    /// Returns `Some((gr, average_gr))` updates; mutates the two outputs in place.
-    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub const fn state(&self) -> GlideRatioOutput {
+        GlideRatioOutput {
+            gr: self.gr,
+            average_gr: self.average_gr,
+        }
+    }
+
+    /// Processes a new GPS fix and returns the updated glide ratio outputs.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn compute(
         &mut self,
-        lat: f64,
-        lon: f64,
-        altitude: f64,
-        stamp: f64,
+        fix: Fix,
         flying: bool,
         circling: bool,
-        average_seconds: u16,
-        gr: &mut f64,
-        average_gr: &mut f64,
-    ) {
-        let q = validity_stamp(stamp);
+        window: AverageWindow,
+    ) -> GlideRatioOutput {
+        let q = validity_stamp(fix.timestamp);
 
-        if self.last_location.is_none() {
-            // need two consecutive valid locations
+        let Some(last_location) = self.last_location else {
+            // Need two consecutive valid locations.
             self.reset();
-            *gr = INVALID_GR;
-            *average_gr = 0.0;
-
-            self.last_location = Some((lat, lon));
+            self.gr = INVALID_GR;
+            self.last_location = Some(fix.location);
             self.last_stamp = q;
-            self.last_altitude = altitude;
-            return;
-        }
+            self.last_altitude = fix.altitude;
+            return self.state();
+        };
 
         if q <= self.last_stamp {
-            return; // location not modified
+            return self.state();
         }
 
-        let (llat, llon) = self.last_location.unwrap();
-        let distance_flown = distance_s(lat, lon, llat, llon);
-
-        *gr = update_gr(*gr, distance_flown, self.last_altitude - altitude, 0.1);
+        let distance_flown = fix.location.distance_to(last_location);
+        self.gr = update_gr(
+            self.gr,
+            distance_flown,
+            self.last_altitude - fix.altitude,
+            0.1,
+        );
 
         if flying && !circling {
             if !self.initialised {
                 self.initialised = true;
-                self.calculator.initialize(average_seconds);
+                self.calculator.initialize(window);
             }
-            // (int) casts truncate in C++
+            // Match C++ `(int)` truncation semantics for average GR parity.
             self.calculator
-                .add(distance_flown as i32 as u32, altitude as i32);
-            *average_gr = self.calculator.calculate();
+                .add(distance_flown as i32 as u32, fix.altitude as i32);
+            self.average_gr = self.calculator.calculate();
         } else {
             self.initialised = false;
         }
 
-        self.last_location = Some((lat, lon));
+        self.last_location = Some(fix.location);
         self.last_stamp = q;
-        self.last_altitude = altitude;
-    }
-}
-
-impl Default for GlideRatioComputer {
-    fn default() -> Self {
-        Self::new()
+        self.last_altitude = fix.altitude;
+        self.state()
     }
 }

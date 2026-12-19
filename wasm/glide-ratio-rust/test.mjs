@@ -1,5 +1,6 @@
-// Rust/WASM build: same scenarios as ../glide-ratio/test.mjs (C++ build), but
-// fed only with position, altitude and time through computeFromFix().
+// Rust/WASM build: same scenarios as wasm/glide-ratio/test.mjs
+// (https://github.com/flyingtof/XCSoar, branch flyingtof-glide-ratio-wasm),
+// but fed only with position, altitude and time through computeFromFix().
 // Usage: node test.mjs   (after ./build.sh)
 import { createRequire } from "module";
 const m = createRequire(import.meta.url)("./dist/node/glide_ratio.js");
