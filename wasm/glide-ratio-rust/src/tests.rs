@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Same scenarios as wasm/glide-ratio/test.mjs (https://github.com/flyingtof/XCSoar,
-// branch flyingtof-glide-ratio-wasm), plus edge cases.
+// Behavioural scenarios (what the engine should do) and edge cases.
+// Parity with XCSoar's C++ code is checked by golden_tests.rs.
 
 use std::f64::consts::PI;
 

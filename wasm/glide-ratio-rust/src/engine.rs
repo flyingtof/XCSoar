@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Pure-Rust engine mirroring `wasm/glide-ratio/wrapper.cpp`
-//! (<https://github.com/flyingtof/XCSoar>, branch `flyingtof-glide-ratio-wasm`).
+//! Pure-Rust engine chaining flying detection, circling detection and glide
+//! ratio computation the way `XCSoar` does, from GPS fixes only.
 
 use std::str::FromStr;
 

@@ -1,0 +1,49 @@
+diff --git a/src/Computer/GlideRatioCalculator.cpp b/src/Computer/GlideRatioCalculator.cpp
+index c0ffce451b..3ae5c03f83 100644
+--- a/src/Computer/GlideRatioCalculator.cpp
++++ b/src/Computer/GlideRatioCalculator.cpp
+@@ -56,7 +56,7 @@ GlideRatioCalculator::Add(unsigned distance, int altitude)
+ {
+   static short errs = 0;
+ 
+-  if (distance < 3 || distance > 150) { // just ignore, no need to reset rotary
++  if (distance < min_distance || distance > 150) { // just ignore, no need to reset rotary
+     if (errs > 2) {
+       errs = 0;
+       return;
+diff --git a/src/Computer/GlideRatioCalculator.hpp b/src/Computer/GlideRatioCalculator.hpp
+index 29400dd42d..6b6925c831 100644
+--- a/src/Computer/GlideRatioCalculator.hpp
++++ b/src/Computer/GlideRatioCalculator.hpp
+@@ -32,7 +32,16 @@ class GlideRatioCalculator {
+ 
+   bool valid;
+ 
++  /**
++   * Steps shorter than this (in metres) are ignored.
++   */
++  unsigned min_distance = 3;
++
+ public:
++  void SetMinDistance(unsigned _min_distance) noexcept {
++    min_distance = _min_distance;
++  }
++
+   void Initialize(const ComputerSettings &settings);
+   void Add(unsigned distance, int altitude);
+   double Calculate() const;
+diff --git a/src/Computer/GlideRatioComputer.hpp b/src/Computer/GlideRatioComputer.hpp
+index 789c008cac..c4cd40c685 100644
+--- a/src/Computer/GlideRatioComputer.hpp
++++ b/src/Computer/GlideRatioComputer.hpp
+@@ -21,6 +21,10 @@ class GlideRatioComputer {
+   Validity last_location_available;
+ 
+ public:
++  void SetMinDistance(unsigned min_distance) noexcept {
++    gr_calculator.SetMinDistance(min_distance);
++  }
++
+   void Reset();
+ 
+   void Compute(const MoreData &basic,

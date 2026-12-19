@@ -33,10 +33,76 @@ If `cargo install wasm-bindgen-cli` fails on an old toolchain, use
 ## Tests
 
 ```sh
-cargo test          # unit tests (same scenarios as wasm/glide-ratio/test.mjs)
-node test.mjs       # same scenarios against the built wasm, via computeFromFix
-CPP_DIST=/path/to/XCSoar/wasm/glide-ratio/dist/glide_ratio.js node compare-cpp.mjs  # optional fuzz comparison with the C++ build
+cargo test          # unit tests + golden master (no XCSoar or emscripten needed)
+node test.mjs       # smoke test of the built wasm, via computeFromFix
 ```
+
+### Golden master
+
+`golden/golden.txt` holds the outputs of XCSoar's C++ code for 28 scenarios
+(18 493 fixes): randomised flights for every profile and averaging window,
+scripted edge cases (ground only, level flight, climb, thermals, takeoff and
+landing, speeds near the takeoff threshold, dateline, high latitude, 4 s
+fixes, repeated/backward timestamps and gaps, `reset()`), and two real flights
+from XCSoar's `test/data` (`0asljd01.igc`, `apf-bug554.igc`).
+`src/golden_tests.rs` replays it through `computeFromFix` and requires
+identical booleans and floats within 1e-6; on failure it reports, per
+scenario, the first differing fix and field.
+
+It is a characterisation test: it freezes XCSoar's behaviour, bugs included.
+The scenario tests in `src/tests.rs` state the intended behaviour. To diverge
+from XCSoar on purpose, change the code and the expected values together, in
+a dedicated commit that says why.
+
+#### Regenerating the golden master
+
+Only on purpose (new scenarios, newer XCSoar): the expected values come from
+XCSoar's own C++ code, compiled natively (no emscripten). Requirements: git,
+a C++20 compiler (clang or gcc), Node.js.
+
+1. Get XCSoar at the commit recorded in the header of `golden.txt`
+   (`90eb018888`), or a newer one on purpose:
+
+   ```sh
+   git clone https://github.com/XCSoar/XCSoar.git /path/to/XCSoar
+   git -C /path/to/XCSoar checkout 90eb018888
+   ```
+
+2. Apply [`golden/xcsoar/xcsoar.patch`](golden/xcsoar/xcsoar.patch). It makes
+   the minimum step length of the average glide ratio configurable
+   (`GlideRatioCalculator::SetMinDistance()`, forwarded by
+   `GlideRatioComputer`); XCSoar hard-codes 3 m, the profiles use 1, 2 or 3 m:
+
+   ```sh
+   git -C /path/to/XCSoar apply "$PWD/golden/xcsoar/xcsoar.patch"
+   ```
+
+3. Run the generator:
+
+   ```sh
+   golden/regenerate.sh /path/to/XCSoar
+   ```
+
+   It compiles [`golden/xcsoar/golden_gen.cpp`](golden/xcsoar/golden_gen.cpp)
+   (the wrapper) with XCSoar's `GlideRatioComputer`, `GlideRatioCalculator`,
+   `CirclingComputer`, `FlyingComputer` and their geo/time dependencies,
+   feeds it the scenarios written by [`golden/gen-inputs.mjs`](golden/gen-inputs.mjs)
+   (the real flights are read from XCSoar's `test/data`), and rewrites
+   `golden/golden.txt` with a header recording the XCSoar commit, the patch
+   checksum and the compiler. It refuses to run if the patch is not applied.
+
+4. Run `cargo test`, review `git diff golden/golden.txt` and commit it with
+   the reason for the change.
+
+The wrapper chains the computers like XCSoar (`FlyingComputer`, then
+`CirclingComputer`, then `GlideRatioComputer`). Ground speed and track are
+derived from consecutive fixes with the same rules as
+`Engine::compute_from_fix`, using XCSoar's `DistanceBearingS()`; this
+derivation is ours, not XCSoar's (`BasicComputer` and
+`GroundSpeedComputer` differ: track only after 1 m, speed through
+`DeltaTime`). The track stays an `Angle`: converting it to degrees and back
+is lossy in XCSoar (`RAD_TO_DEG` has 12 significant digits) and would flip
+the sign of exact 180° turns.
 
 ## Usage
 
@@ -75,10 +141,8 @@ XCSoar quirks are preserved: distance and altitude are truncated to integers in
 
 ## Differences vs. the C++ build
 
-Fuzz comparison over 94 500 output values (3 profiles × 3 averaging windows ×
-1500 s of randomised flight) gives identical booleans and a maximum absolute
-difference of ~5e-9 (floating point rounding; the C++ build is fed track and ground speed derived in JS from the same
-fixes). Not
+The golden master shows identical booleans and floating point differences
+below 1e-6 (rounding). Not
 translated (never reachable through this API): airspeed, AGL, engine noise,
 release detection and the external flight-mode switch.
 
