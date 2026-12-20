@@ -65,6 +65,9 @@ class Pipeline {
 
 public:
   Pipeline() {
+    /* memset rather than MoreData::Reset() / DerivedInfo::Reset(): those
+       would link most of XCSoar (task, contest, airspace...), and only
+       zeroed plain fields are read here */
     std::memset(&basic, 0, sizeof(basic));
     std::memset(&calculated, 0, sizeof(calculated));
     std::memset(&settings, 0, sizeof(settings));
