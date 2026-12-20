@@ -120,6 +120,12 @@ public:
   void SetTakeoffSpeed(double mps) { takeoff_speed = mps; }
 
   Output ComputeFromFix(double lat, double lon, double alt, double t) {
+    /* invalid fix (not finite, or outside the globe): ignored, as
+       Engine::compute_from_fix() does; XCSoar asserts on such values */
+    if (!(std::fabs(lat) <= 90 && std::fabs(lon) <= 180 &&
+          std::isfinite(alt) && std::isfinite(t)))
+      return Collect();
+
     /* time warp (3 minutes back, or a gap above 4 hours): reset the
        flight like GlideComputerAirData::FlightTimes() */
     const TimeStamp now{FloatDuration{t}};
@@ -196,6 +202,10 @@ private:
     // compute(): GlideRatioComputer
     Compute(lat, lon, alt, flying, calculated.circling, now);
 
+    return Collect();
+  }
+
+  Output Collect() const {
     const VarioInfo &vario = calculated;
     return {vario.gr,
             vario.average_gr,

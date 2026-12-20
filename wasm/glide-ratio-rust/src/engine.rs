@@ -115,8 +115,11 @@ impl Engine {
         self.average_window = window;
     }
 
+    /// Ignores values that are not finite and positive.
     pub fn set_takeoff_speed(&mut self, mps: f64) {
-        self.takeoff_speed = mps;
+        if mps.is_finite() && mps > 0.0 {
+            self.takeoff_speed = mps;
+        }
     }
 
     pub fn set_profile(&mut self, profile: Profile) {
@@ -157,10 +160,17 @@ impl Engine {
     /// Only position, altitude and time are given: ground speed and track
     /// are derived from the previous fix, then forwarded to [`Self::compute_full`].
     ///
-    /// Like XCSoar (`GlideComputerAirData::FlightTimes()`), a time warp
+    /// Like `XCSoar` (`GlideComputerAirData::FlightTimes()`), a time warp
     /// (time going back by 3 minutes or more, or a gap above 4 hours)
     /// resets the flight; the settings are kept.
+    ///
+    /// An invalid fix (see [`Fix::is_valid`]) is ignored: the state is
+    /// left untouched and the current outputs are returned.
     pub fn compute_from_fix(&mut self, fix: Fix) -> Output {
+        if !fix.is_valid() {
+            return self.output();
+        }
+
         if self.time_warp.update(fix.timestamp, 0.0, TIME_WARP_TOLERANCE) == TimeStep::Warp {
             self.reset();
             self.time_warp.update(fix.timestamp, 0.0, TIME_WARP_TOLERANCE);
