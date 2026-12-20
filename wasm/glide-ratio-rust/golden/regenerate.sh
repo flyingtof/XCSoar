@@ -40,7 +40,14 @@ lang=
   "$src/Geo/SimplifiedMath.cpp" "$src/Math/Angle.cpp" \
   -o "$build/golden_gen"
 
-sha256() { shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1 || sha256sum "$1" | cut -d' ' -f1; }
+sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi |
+    cut -d' ' -f1
+}
+
+# Inputs first: in a pipeline, a failure of node would go unnoticed (no
+# pipefail in POSIX sh) and leave a truncated golden.txt.
+node "$here/gen-inputs.mjs" "$xcsoar" > "$build/inputs.txt"
 
 {
   echo "# Golden master of XCSoar's C++ glide ratio, circling and flying computers,"
@@ -51,7 +58,7 @@ sha256() { shasum -a 256 "$1" 2>/dev/null | cut -d' ' -f1 || sha256sum "$1" | cu
   echo "# @ <name> [profile=..] [average=..] [takeoff=..]  starts a scenario"
   echo "# reset                                          calls reset()"
   echo "# lat lon alt t gr averageGr circling turning turnRate flying onGround"
-  node "$here/gen-inputs.mjs" "$xcsoar" | "$build/golden_gen"
+  "$build/golden_gen" < "$build/inputs.txt"
 } > "$build/golden.txt"
 
 mv "$build/golden.txt" "$here/golden.txt"
