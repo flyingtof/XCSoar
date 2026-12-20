@@ -4,11 +4,15 @@
 
 use std::str::FromStr;
 
-use crate::circling::CirclingComputer;
+use crate::circling::{CirclingComputer, DeltaTime, TimeStep};
 use crate::flying::FlyingComputer;
 use crate::geo::{Fix, GeoPoint};
 pub use crate::glide::AverageWindow;
 use crate::glide::GlideRatioComputer;
+
+/// `GlideComputerAirData::FlightTimes()` resets the whole flight when time
+/// goes back by this much (seconds), or forward by more than 4 hours.
+const TIME_WARP_TOLERANCE: f64 = 180.0;
 
 /// Aircraft profile preset controlling takeoff speed, averaging window and
 /// minimum step distance.
@@ -73,6 +77,8 @@ pub struct Engine {
     /// Previous fix and derived track, for [`Self::compute_from_fix`].
     prev_fix: Option<PrevFix>,
     derived_track: f64,
+    /// Time warp detection of [`Self::compute_from_fix`].
+    time_warp: DeltaTime,
 }
 
 impl Default for Engine {
@@ -92,6 +98,7 @@ impl Engine {
             average_window: AverageWindow::S60,
             prev_fix: None,
             derived_track: 0.0,
+            time_warp: DeltaTime::default(),
         }
     }
 
@@ -101,6 +108,7 @@ impl Engine {
         self.flying.reset();
         self.prev_fix = None;
         self.derived_track = 0.0;
+        self.time_warp.reset();
     }
 
     pub fn set_average_window(&mut self, window: AverageWindow) {
@@ -148,7 +156,16 @@ impl Engine {
 
     /// Only position, altitude and time are given: ground speed and track
     /// are derived from the previous fix, then forwarded to [`Self::compute_full`].
+    ///
+    /// Like XCSoar (`GlideComputerAirData::FlightTimes()`), a time warp
+    /// (time going back by 3 minutes or more, or a gap above 4 hours)
+    /// resets the flight; the settings are kept.
     pub fn compute_from_fix(&mut self, fix: Fix) -> Output {
+        if self.time_warp.update(fix.timestamp, 0.0, TIME_WARP_TOLERANCE) == TimeStep::Warp {
+            self.reset();
+            self.time_warp.update(fix.timestamp, 0.0, TIME_WARP_TOLERANCE);
+        }
+
         let mut speed = 0.0;
         if let Some(prev) = self.prev_fix {
             let dt = fix.timestamp - prev.timestamp;

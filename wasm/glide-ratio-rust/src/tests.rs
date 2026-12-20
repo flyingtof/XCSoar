@@ -261,3 +261,53 @@ fn profile_and_average_window_parsing() {
     assert_eq!(AverageWindow::try_from(180), Ok(AverageWindow::S180));
     assert_eq!(AverageWindow::try_from(42), Err(()));
 }
+
+/// Straight glide north at `speed` m/s losing `sink` m/s, one fix every
+/// `dt` s; returns the last output and the last latitude.
+fn glide_from_fix(
+    e: &mut Engine,
+    fixes: u32,
+    (t0, dt): (f64, f64),
+    lat0: f64,
+    (speed, sink): (f64, f64),
+) -> (Output, f64) {
+    let mut result = Output::default();
+    let mut lat = lat0;
+    for i in 0..fixes {
+        let elapsed = f64::from(i) * dt;
+        lat += speed * dt / METERS_PER_DEG_LAT;
+        result = e.compute_from_fix(fix(lat, 6.0, 2000.0 - elapsed * sink, t0 + elapsed));
+    }
+    (result, lat)
+}
+
+#[test]
+fn backward_time_warp_resets_the_flight() {
+    // E.g. a replay restarted without reset(): time goes back by one hour.
+    let mut e = Engine::new();
+    let (before, _) = glide_from_fix(&mut e, 4000, (1.0, 1.0), 46.0, (25.0, 2.0));
+    assert!(before.flying);
+    let first = e.compute_from_fix(fix(46.0, 6.0, 2000.0, 400.0));
+    assert!((first.gr - INVALID_GR).abs() < 1e-12, "{first:?}");
+    assert!(!first.flying && first.average_gr.abs() < 1e-12, "{first:?}");
+    let (after, _) = glide_from_fix(&mut e, 60, (401.0, 1.0), 46.0, (25.0, 2.0));
+    assert!(after.flying && !after.on_ground, "{after:?}");
+    assert!((after.gr - 12.5).abs() < 0.2, "{after:?}");
+}
+
+#[test]
+fn small_backward_step_does_not_reset() {
+    let mut e = Engine::new();
+    let (_, lat) = glide_from_fix(&mut e, 100, (1.0, 1.0), 46.0, (25.0, 2.0));
+    // 10 s back: below every tolerance (FlyingComputer: 20 s, flight: 3 min).
+    let back = e.compute_from_fix(fix(lat, 6.0, 1800.0, 90.0));
+    assert!(back.flying && (back.gr - 12.5).abs() < 0.2, "{back:?}");
+}
+
+#[test]
+fn gap_above_four_hours_resets_the_flight() {
+    let mut e = Engine::new();
+    let (_, lat) = glide_from_fix(&mut e, 100, (1.0, 1.0), 46.0, (25.0, 2.0));
+    let first = e.compute_from_fix(fix(lat, 6.0, 1800.0, 100.0 + 5.0 * 3600.0));
+    assert!((first.gr - INVALID_GR).abs() < 1e-12 && !first.flying, "{first:?}");
+}

@@ -114,6 +114,13 @@ add("sparse-fixes-4s", { profile: "glider" },
   add("time-anomalies", { profile: "glider" }, steps);
 }
 {
+  // Time warps: replay restarted without reset() (1 h back), then a 5 h gap.
+  const a = scripted([[30, 0, 0, 0], [3600, 25, 0, -0.1]]);
+  const b = scripted([[30, 0, 0, 0], [200, 25, 0, -1], [60, 22, 6, 1]], { lat: 46.5 });
+  const c = scripted([[20, 0, 0, 0], [100, 25, 0, -1]], { lat: 47, t0: b.at(-1).t + 5 * 3600 });
+  add("time-warps", { profile: "glider" }, [...a, ...b, ...c]);
+}
+{
   const a = scripted([[30, 0, 0, 0], [150, 25, 0, -1], [60, 22, 6, 1]]);
   const b = scripted([[20, 0, 0, 0], [100, 25, 0, -1]], { lat: 46.2, t0: a.at(-1).t + 10 });
   add("reset-mid-flight", { profile: "glider" }, [...a, "reset", ...b]);
