@@ -62,6 +62,15 @@ impl GlideRatioComputer {
 
     /// Length of the averaging window used for `averageGr`.
     ///
+    /// Like `XCSoar`, the window counts accepted fixes, not seconds: it is
+    /// that many seconds only with one fix per second. Steps shorter than
+    /// the profile's minimum (1 to 3 m) or longer than 150 m are skipped,
+    /// so with 10 fixes/s or with sparse fixes (e.g. 35 m/s every 5 s)
+    /// `averageGr` may stay unavailable (0).
+    ///
+    /// The new length applies when the average restarts, i.e. after the
+    /// next circling or `reset()`.
+    ///
     /// * `seconds` - 15, 30, 60, 90, 120 or 180; any other value selects 60.
     #[wasm_bindgen(js_name = setAverageTime)]
     pub fn set_average_time(&mut self, seconds: u32) {
@@ -81,6 +90,10 @@ impl GlideRatioComputer {
     ///
     /// * `profile` - "glider" (10 m/s, 60 s, 3 m; default), "hangglider"
     ///   (5 m/s, 60 s, 2 m) or "paraglider" (3 m/s, 30 s, 1 m).
+    ///
+    /// The takeoff speed and minimum step apply at once, the averaging
+    /// window when the average restarts (see `setAverageTime`). Selecting a
+    /// profile overrides an earlier `setTakeoffSpeed`.
     #[wasm_bindgen(js_name = setProfile)]
     pub fn set_profile(&mut self, profile: &str) {
         self.engine
