@@ -188,11 +188,14 @@ impl Engine {
                 }
             }
         }
-        let is_newer = match self.prev_fix {
-            None => true,
-            Some(prev) => fix.timestamp > prev.timestamp,
-        };
-        if is_newer {
+        // Follow time when it goes back too: keeping the latest fix would
+        // derive no speed until time caught up. A repeated time stamp keeps
+        // the previous fix.
+        #[allow(clippy::float_cmp)]
+        let new_time = self
+            .prev_fix
+            .is_none_or(|prev| fix.timestamp != prev.timestamp);
+        if new_time {
             self.prev_fix = Some(PrevFix {
                 location: fix.location,
                 timestamp: fix.timestamp,

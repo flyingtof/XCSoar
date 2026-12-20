@@ -150,7 +150,7 @@ public:
           derived_track = bearing;
       }
     }
-    if (!has_prev || t > prev_time) {
+    if (!has_prev || t != prev_time) {
       has_prev = true;
       prev_location = location;
       prev_time = t;

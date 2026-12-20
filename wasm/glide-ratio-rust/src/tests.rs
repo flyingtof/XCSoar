@@ -305,6 +305,16 @@ fn small_backward_step_does_not_reset() {
 }
 
 #[test]
+fn flight_is_detected_again_after_a_short_backward_jump() {
+    // 60 s back: FlyingComputer resets itself (20 s tolerance) but the
+    // flight is not reset (3 min); speed must still be derived.
+    let mut e = Engine::new();
+    let (_, lat) = glide_from_fix(&mut e, 200, (1.0, 1.0), 46.0, (25.0, 2.0));
+    let (result, _) = glide_from_fix(&mut e, 20, (140.0, 1.0), lat, (25.0, 2.0));
+    assert!(result.flying && !result.on_ground, "{result:?}");
+}
+
+#[test]
 fn gap_above_four_hours_resets_the_flight() {
     let mut e = Engine::new();
     let (_, lat) = glide_from_fix(&mut e, 100, (1.0, 1.0), 46.0, (25.0, 2.0));
