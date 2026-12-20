@@ -45,6 +45,17 @@ pub struct Fix {
     pub timestamp: f64,
 }
 
+impl Fix {
+    /// Finite values and a position on the globe (`GeoPoint::IsValid()`).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.location.lat.abs() <= 90.0
+            && self.location.lon.abs() <= 180.0
+            && self.altitude.is_finite()
+            && self.timestamp.is_finite()
+    }
+}
+
 /// Great-circle distance in metres, same formula as `GeoPoint::DistanceS`.
 /// Like the C++ code, the latitude/longitude differences are not
 /// normalised before taking the half-angle sine.

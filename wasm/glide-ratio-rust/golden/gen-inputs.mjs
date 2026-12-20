@@ -114,6 +114,16 @@ add("sparse-fixes-4s", { profile: "glider" },
   add("time-anomalies", { profile: "glider" }, steps);
 }
 {
+  // Invalid fixes (ignored), during a straight glide then in a thermal.
+  const s = scripted([[30, 0, 0, 0], [100, 25, 0, -1], [60, 22, 6, 1]]);
+  const bad = (f) => [
+    { ...f, t: NaN }, { ...f, t: Infinity }, { ...f, t: -Infinity }, { ...f, alt: NaN },
+    { ...f, lat: NaN }, { ...f, lon: Infinity }, { ...f, lat: 90.5 }, { ...f, lon: -180.5 },
+  ];
+  add("invalid-inputs", { profile: "glider" },
+    [...s.slice(0, 80), ...bad(s[80]), ...s.slice(80, 150), ...bad(s[150]), ...s.slice(150)]);
+}
+{
   // Time warps: replay restarted without reset() (1 h back), then a 5 h gap,
   // then 60 s back (below the 3 min warp, above FlyingComputer's 20 s).
   const a = scripted([[30, 0, 0, 0], [3600, 25, 0, -0.1]]);

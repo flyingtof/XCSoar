@@ -71,7 +71,8 @@ impl GlideRatioComputer {
 
     /// Ground speed above which the aircraft is considered flying.
     ///
-    /// * `mps` - speed in metres per second.
+    /// * `mps` - speed in metres per second; values that are not finite and
+    ///   positive are ignored.
     #[wasm_bindgen(js_name = setTakeoffSpeed)]
     pub fn set_takeoff_speed(&mut self, mps: f64) {
         self.engine.set_takeoff_speed(mps);
@@ -94,6 +95,9 @@ impl GlideRatioComputer {
     /// * `lat`, `lon` - position in degrees (WGS84).
     /// * `altitude` - altitude in metres.
     /// * `timestamp` - time of the fix in seconds, strictly increasing, > 0.
+    ///
+    /// A fix with a value that is not finite, or outside the globe, is
+    /// ignored: the current outputs are returned unchanged.
     ///
     /// Returns `{gr, averageGr, circling, turning, turnRate, flying, onGround}`.
     #[wasm_bindgen(js_name = computeFromFix)]
