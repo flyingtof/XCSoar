@@ -40,7 +40,7 @@ node test.mjs       # smoke test of the built wasm, via computeFromFix
 ### Golden master
 
 `golden/golden.txt` holds the outputs of XCSoar's C++ code for 29 scenarios
-(22 533 fixes): randomised flights for every profile and averaging window,
+(22 593 fixes): randomised flights for every profile and averaging window,
 scripted edge cases (ground only, level flight, climb, thermals, takeoff and
 landing, speeds near the takeoff threshold, dateline, high latitude, 4 s
 fixes, repeated/backward timestamps and gaps, time warps, `reset()`), and two real flights
