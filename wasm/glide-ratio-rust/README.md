@@ -145,12 +145,46 @@ API (timestamps in seconds, strictly increasing and > 0):
 XCSoar quirks are preserved: distance and altitude are truncated to integers in
 `averageGr`, `gr` is 999 when invalid, `averageGr` is 0 when there is no data.
 
+### Fix rate
+
+XCSoar's computers expect about one fix per second, and so does this module:
+
+- The averaging window counts accepted fixes, not seconds: "60 s" is 60 s only
+  at 1 Hz (240 s with a fix every 4 s).
+- Steps shorter than the profile's minimum (1, 2 or 3 m) or longer than 150 m
+  are skipped by `averageGr`. At 10 Hz a glider at 25 m/s moves 2.5 m per fix,
+  and with a fix every 5 s at 35 m/s it moves 175 m: in both cases `averageGr`
+  stays 0.
+- `gr` is low-pass filtered per fix, so its time constant scales with the
+  fix interval.
+
+Feed about one fix per second (e.g. drop or average faster fixes) for results
+comparable with XCSoar.
+
+`setAverageTime()` takes effect when the average restarts (after circling or
+`reset()`); `setProfile()` changes the takeoff speed and minimum step at once
+and overrides an earlier `setTakeoffSpeed()`.
+
 ## Differences vs. the C++ build
 
 The golden master shows identical booleans and floating point differences
 below 1e-6 (rounding). Not
 translated (never reachable through this API): airspeed, AGL, engine noise,
 release detection and the external flight-mode switch.
+
+Deliberate differences, not covered by the golden master:
+
+- The minimum step of `averageGr` depends on the profile (1, 2 or 3 m);
+  XCSoar hard-codes 3 m (see `golden/xcsoar/xcsoar.patch`).
+- Ground altitudes below sea level lower the takeoff speed high above the
+  airfield too; XCSoar ignores ground altitudes below 0 m
+  (`last_ground_altitude >= 0`).
+- Fix time stamps are quantised to 1/64 s in 64 bits; XCSoar's `Validity` uses
+  32 bits and would overflow with Unix time stamps (after about 776 days).
+- The distance of nearly antipodal points is clamped to half the Earth's
+  circumference; XCSoar's `EarthDistance()` returns NaN there.
+- Invalid fixes are ignored (XCSoar asserts) and the takeoff speed must be
+  finite and positive.
 
 ## License
 
